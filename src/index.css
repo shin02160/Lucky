@@ -1,0 +1,146 @@
+@import url('https://fonts.googleapis.com/css2?family=Fredoka:wght@700&family=Jua&family=Black+Han+Sans&family=Gowun+Dodum&family=Gamja+Flower&family=Noto+Sans+KR:wght@400;500;700&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --lav-50:  #F4EFFD;
+  --lav-100: #E9DEFA;
+  --lav-200: #D8C6F4;
+  --lav-300: #C3A9ED;
+  --sky-100: #E2EEFC;
+  --sky-200: #C5DDF9;
+  --sky-300: #A6C8F3;
+  --pink:    #F6C9E6;
+  --pink-deep:#E79BD0;
+  --mint:    #BEE6D8;
+  --butter:  #FBE7B2;
+  --deep:    #2C1E5C;
+  --deep-2:  #3A2670;
+  --deep-3:  #4C32A0;
+  --deep-soft:#6B57B8;
+  --grad-a:  #B79BEE;
+  --grad-b:  #8FB8F2;
+  --ink:     #3a2e63;
+  --ink-soft:#7c6fae;
+  --font-logo: 'Fredoka', 'Jua', sans-serif;
+  --font-display: 'Jua', sans-serif;
+  --font-bold: 'Black Han Sans', 'Jua', sans-serif;
+  --font-ui: 'Gowun Dodum', sans-serif;
+  --font-hand: 'Gamja Flower', cursive;
+}
+
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+html, body, #root {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: var(--font-ui);
+}
+
+body {
+  background: linear-gradient(160deg, var(--lav-50) 0%, var(--sky-100) 100%);
+}
+
+.grad-text {
+  background: linear-gradient(100deg, var(--grad-a) 0%, var(--grad-b) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+}
+
+.gbtn {
+  font-family: var(--font-bold);
+  border: none;
+  cursor: pointer;
+  position: relative;
+  border-radius: 26px;
+  transition: transform .12s ease, box-shadow .12s ease, filter .12s ease;
+  letter-spacing: .5px;
+}
+.gbtn:active:not(:disabled) { transform: translateY(3px); }
+.gbtn:disabled { filter: grayscale(.6) opacity(.55); cursor: not-allowed; }
+
+/* Animations */
+@keyframes twinkle {
+  0%,100% { opacity:.35; transform: scale(.8) rotate(0); }
+  50% { opacity:1; transform: scale(1.15) rotate(20deg); }
+}
+@keyframes wobble {
+  0%,100% { transform: rotate(-6deg); }
+  50% { transform: rotate(6deg); }
+}
+@keyframes bob {
+  0%,100% { transform: translateY(0); }
+  50% { transform: translateY(-10px); }
+}
+@keyframes capFloat {
+  0%   { transform: translate(0,0) rotate(var(--r,0deg)); }
+  50%  { transform: translate(var(--dx,6px), var(--dy,-10px)) rotate(calc(var(--r,0deg) + 12deg)); }
+  100% { transform: translate(0,0) rotate(var(--r,0deg)); }
+}
+@keyframes machineShake {
+  0%,100% { transform: translate(0,0) rotate(0); }
+  15% { transform: translate(-5px, 2px) rotate(-1.2deg); }
+  30% { transform: translate(5px, -2px) rotate(1.2deg); }
+  45% { transform: translate(-4px, 3px) rotate(-1deg); }
+  60% { transform: translate(4px, -1px) rotate(1deg); }
+  75% { transform: translate(-3px, 2px) rotate(-.6deg); }
+  90% { transform: translate(2px, -1px) rotate(.4deg); }
+}
+@keyframes leverSpin {
+  from { transform: rotate(0); }
+  to { transform: rotate(360deg); }
+}
+@keyframes dropIn {
+  0%   { transform: translateY(-340px) scale(.6); opacity: 0; }
+  60%  { transform: translateY(14px) scale(1); opacity: 1; }
+  78%  { transform: translateY(-8px) scale(1); }
+  100% { transform: translateY(0) scale(1); opacity: 1; }
+}
+@keyframes popOverlay {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes cardFlipIn {
+  0%   { transform: perspective(900px) rotateY(85deg) scale(.85); opacity: 0; }
+  60%  { transform: perspective(900px) rotateY(-8deg) scale(1.03); opacity: 1; }
+  100% { transform: perspective(900px) rotateY(0) scale(1); opacity: 1; }
+}
+@keyframes capOpenL {
+  to { transform: translateX(-150px) rotate(-40deg); opacity: 0; }
+}
+@keyframes capOpenR {
+  to { transform: translateX(150px) rotate(40deg); opacity: 0; }
+}
+
+.globe-float { animation: bob 3.4s ease-in-out infinite; }
+.capsule {
+  position: absolute;
+  border-radius: 50%;
+  background:
+    radial-gradient(38% 32% at 32% 26%, rgba(255,255,255,.95) 0%, rgba(255,255,255,0) 60%),
+    linear-gradient(160deg, var(--cap-top) 0%, var(--cap-bot) 100%);
+  box-shadow: inset 0 -4px 8px rgba(70,50,120,.18), 0 2px 4px rgba(70,50,120,.12);
+  animation: capFloat var(--dur,5s) ease-in-out infinite;
+}
+.capsule::after {
+  content: "";
+  position: absolute;
+  left: 8%; right: 8%; top: 50%;
+  height: 2px;
+  transform: translateY(-50%);
+  background: rgba(70,50,120,.14);
+  border-radius: 2px;
+}
+.shaking { animation: machineShake .5s ease-in-out 2; }
+.lever-spin { animation: leverSpin .6s cubic-bezier(.5,.05,.2,1); }
+.drop-in { animation: dropIn .55s cubic-bezier(.3,.8,.4,1) forwards; }
+.flip-in { animation: cardFlipIn .55s cubic-bezier(.3,.7,.3,1) both; }
+
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { scrollbar-width: none; }
