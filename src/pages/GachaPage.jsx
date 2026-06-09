@@ -9,6 +9,7 @@ import { AdminModal } from '../components/AdminModal';
 import { ResultPopup } from '../components/ResultPopup';
 import { freshGrades, drawMany, totalStock, INITIAL_TOTAL, CAP_PALETTES } from '../lib/products';
 import { Sound } from '../lib/sound';
+import { isSupabaseConfigured, loadStock, logDraw } from '../lib/supabase';
 
 function SoldOut({ onReset }) {
   return (
@@ -39,6 +40,8 @@ export default function GachaPage() {
   const [eventName, setEventName] = useState(() => {
     try { return localStorage.getItem('lucky_event_name') || ''; } catch { return ''; }
   });
+  const [stockLoading, setStockLoading] = useState(false);
+  const eventIdRef = useRef(null);
 
   const timers = useRef([]);
   const doDrawRef = useRef(null);
@@ -67,6 +70,17 @@ export default function GachaPage() {
   const cancelAdminHold = useCallback(() => {
     if (adminRafRef.current) cancelAnimationFrame(adminRafRef.current);
     setAdminHoldPct(0);
+  }, []);
+
+  // Supabase: load stock for current event on mount
+  useEffect(() => {
+    const evId = localStorage.getItem('lucky_event_id') || '';
+    eventIdRef.current = evId;
+    if (!isSupabaseConfigured || !evId) return;
+    setStockLoading(true);
+    loadStock(evId).then((g) => {
+      if (g.length > 0) setGrades(g);
+    }).catch(console.error).finally(() => setStockLoading(false));
   }, []);
 
   // Auto-coin: grant coins on mount if method is 'auto'
@@ -121,17 +135,21 @@ export default function GachaPage() {
       setGrades(next);
       setResults(drawn);
       setPhase('result');
-      // append to draw log
-      try {
-        const LOG_KEY = 'lucky_draw_log';
-        const existing = JSON.parse(localStorage.getItem(LOG_KEY) || '[]');
-        const ts = new Date().toLocaleString('ko-KR');
-        drawn.forEach((r) => {
-          existing.push({ ts, grade: r.grade, gradeName: r.gradeName, design: r.designs.map((d) => d.label).join(', ') });
-        });
-        if (existing.length > 2000) existing.splice(0, existing.length - 2000);
-        localStorage.setItem(LOG_KEY, JSON.stringify(existing));
-      } catch {}
+      // append to draw log (Supabase + localStorage fallback)
+      if (isSupabaseConfigured && eventIdRef.current) {
+        logDraw(eventIdRef.current, drawn).catch(console.error);
+      } else {
+        try {
+          const LOG_KEY = 'lucky_draw_log';
+          const existing = JSON.parse(localStorage.getItem(LOG_KEY) || '[]');
+          const ts = new Date().toLocaleString('ko-KR');
+          drawn.forEach((r) => {
+            existing.push({ ts, grade: r.grade, gradeName: r.gradeName, design: r.designs.map((d) => d.label).join(', ') });
+          });
+          if (existing.length > 2000) existing.splice(0, existing.length - 2000);
+          localStorage.setItem(LOG_KEY, JSON.stringify(existing));
+        } catch {}
+      }
     }, 1800);
   }
 

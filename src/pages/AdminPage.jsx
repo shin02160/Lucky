@@ -1,5 +1,12 @@
 import { useState, useEffect, useRef } from 'react';
 import { freshGrades, totalStock, INITIAL_TOTAL } from '../lib/products';
+import {
+  isSupabaseConfigured,
+  listEvents, createEvent, updateEvent, deleteEvent,
+  loadStock, saveStock,
+  logDraw, fetchDrawLog,
+  generateEventId,
+} from '../lib/supabase';
 
 /* Admin-specific readable font stack — Noto Sans KR for all weights */
 const NotoKR = `'Noto Sans KR', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif`;
@@ -400,89 +407,175 @@ export default function AdminPage() {
     };
   }, []);
 
-  const [authed, setAuthed]       = useState(() => loadSession());
-  const [tab, setTab]             = useState('products');
-  const [coinMethod, setCoinMethod] = useState(() => localStorage.getItem(COIN_METHOD_KEY) || 'direct');
-  const [autoCoins, setAutoCoins] = useState(() => parseInt(localStorage.getItem(AUTO_COINS_KEY) || '1', 10));
-  const [eventName, setEventName] = useState(() => localStorage.getItem(EVENT_KEY) || '');
-  const [shareText, setShareText] = useState(() => localStorage.getItem(SHARE_TEXT_KEY) || '');
-  const [log, setLog]             = useState(() => { try { return JSON.parse(localStorage.getItem(LOG_KEY) || '[]'); } catch { return []; } });
-  const [grades, setGrades]       = useState(() => {
-    try { const s = JSON.parse(localStorage.getItem(STOCK_KEY) || 'null'); if (s) return s; } catch {}
-    return freshGrades();
-  });
-  const [unsaved, setUnsaved]     = useState(false);
+  const [authed, setAuthed]         = useState(() => loadSession());
+  const [tab, setTab]               = useState('products');
+
+  // ── 이벤트 관련 state ──
+  const [events, setEvents]         = useState([]);
+  const [currentEventId, setCurrentEventId] = useState(() => localStorage.getItem('lucky_event_id') || '');
+  const [currentEvent, setCurrentEvent]     = useState(null);
+  const [showNewEvent, setShowNewEvent]     = useState(false);
+  const [newEventName, setNewEventName]     = useState('');
+  const [evLoading, setEvLoading]   = useState(false);
+
+  // ── 상품·재고 state ──
+  const [grades, setGrades]         = useState(() => freshGrades());
+  const [unsaved, setUnsaved]       = useState(false);
+
+  // ── 로그·설정 state ──
+  const [log, setLog]               = useState([]);
+  const [shareText, setShareText]   = useState('');
+  const [coinMethod, setCoinMethod] = useState('direct');
+  const [autoCoins, setAutoCoins]   = useState(1);
+
+  // ── Supabase 초기 로드 ──
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+    listEvents().then(setEvents).catch(console.error);
+  }, []);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured || !currentEventId) return;
+    loadEventData(currentEventId);
+  }, [currentEventId]);
 
   useEffect(() => { setUnsaved(true); }, [grades]);
 
+  async function loadEventData(eventId) {
+    setEvLoading(true);
+    try {
+      const [stockGrades, logs, evList] = await Promise.all([
+        loadStock(eventId),
+        fetchDrawLog(eventId),
+        listEvents(),
+      ]);
+      setGrades(stockGrades.length > 0 ? stockGrades : freshGrades());
+      setLog(logs);
+      setEvents(evList);
+      const ev = evList.find(e => e.id === eventId);
+      if (ev) {
+        setCurrentEvent(ev);
+        setShareText(ev.share_text || '');
+        setCoinMethod(ev.coin_method || 'direct');
+        setAutoCoins(ev.auto_coins ?? 1);
+        localStorage.setItem('lucky_event_id', eventId);
+        localStorage.setItem('lucky_event_name', ev.name);
+        localStorage.setItem(COIN_METHOD_KEY, ev.coin_method || 'direct');
+        localStorage.setItem(AUTO_COINS_KEY, String(ev.auto_coins ?? 1));
+      }
+    } catch (e) { alert('데이터 로드 실패: ' + e.message); }
+    finally { setEvLoading(false); setUnsaved(false); }
+  }
+
+  async function handleCreateEvent() {
+    if (!newEventName.trim()) return;
+    setEvLoading(true);
+    try {
+      const id = generateEventId();
+      await createEvent({ id, name: newEventName.trim() });
+      const fresh = freshGrades();
+      await saveStock(id, fresh);
+      setNewEventName(''); setShowNewEvent(false);
+      setCurrentEventId(id);
+    } catch (e) { alert('이벤트 생성 실패: ' + e.message); }
+    finally { setEvLoading(false); }
+  }
+
+  async function handleDeleteEvent(id) {
+    if (!window.confirm('이 이벤트의 모든 데이터(재고·로그)가 삭제됩니다. 계속할까요?')) return;
+    try {
+      await deleteEvent(id);
+      const newList = events.filter(e => e.id !== id);
+      setEvents(newList);
+      if (currentEventId === id) {
+        const next = newList[0]?.id || '';
+        setCurrentEventId(next);
+        if (!next) { setCurrentEvent(null); setGrades(freshGrades()); setLog([]); }
+      }
+    } catch (e) { alert('삭제 실패: ' + e.message); }
+  }
+
   if (!authed) return <PinScreen onUnlock={() => setAuthed(true)} />;
 
-  const remaining  = grades.reduce((s, g) => s + g.designs.reduce((a, d) => a + d.stock, 0), 0);
-  const initTotal  = grades.reduce((s, g) => s + g.designs.reduce((a, d) => a + d.initialStock, 0), 0);
+  const remaining = grades.reduce((s, g) => s + g.designs.reduce((a, d) => a + d.stock, 0), 0);
+  const initTotal = grades.reduce((s, g) => s + g.designs.reduce((a, d) => a + d.initialStock, 0), 0);
 
   /* ── Save ── */
-  function saveProducts() {
+  async function saveProducts() {
+    if (isSupabaseConfigured && currentEventId) {
+      try { await saveStock(currentEventId, grades); } catch (e) { alert('저장 실패: ' + e.message); return; }
+    }
     try { localStorage.setItem(STOCK_KEY, JSON.stringify(grades)); } catch {}
     setUnsaved(false);
-    // small toast
     const el = document.getElementById('save-toast');
     if (el) { el.style.opacity = '1'; setTimeout(() => { el.style.opacity = '0'; }, 1800); }
   }
 
   /* ── Grade CRUD ── */
-  function updateGrade(gi, newGrade) {
-    setGrades((prev) => prev.map((g, i) => i === gi ? newGrade : g));
-  }
+  function updateGrade(gi, newGrade) { setGrades((prev) => prev.map((g, i) => i === gi ? newGrade : g)); }
   function deleteGrade(gi) {
     if (grades.length <= 1) { alert('등급은 최소 1개 이상 필요합니다.'); return; }
     if (!window.confirm(`${grades[gi].name} 등급을 삭제하시겠습니까?`)) return;
     setGrades((prev) => prev.filter((_, i) => i !== gi).map((g, i) => ({ ...g, grade: i + 1 })));
   }
   function addGrade() {
-    const newGrade = {
-      grade: grades.length + 1, name: '새 상품', short: 'NEW',
+    setGrades((prev) => [...prev, {
+      grade: prev.length + 1, name: '새 상품', short: 'NEW',
       weight: 10, rewardCount: 1, randomGift: false,
       tint: '#D7CDF0', deep: '#6B5BA8', icon: 'card',
       designs: [{ id: uid(), label: '디자인 A', stock: 10, initialStock: 10 }],
-    };
-    setGrades((prev) => [...prev, newGrade]);
+    }]);
   }
   function moveGrade(gi, dir) {
-    const arr = [...grades];
-    const swapIdx = gi + dir;
-    if (swapIdx < 0 || swapIdx >= arr.length) return;
-    [arr[gi], arr[swapIdx]] = [arr[swapIdx], arr[gi]];
+    const arr = [...grades], si = gi + dir;
+    if (si < 0 || si >= arr.length) return;
+    [arr[gi], arr[si]] = [arr[si], arr[gi]];
     setGrades(arr.map((g, i) => ({ ...g, grade: i + 1 })));
   }
 
   /* ── Reset ── */
   function resetStockOnly() {
-    if (!window.confirm('재고만 초기화하시겠습니까? (상품 구성·로그·설정은 유지됩니다)')) return;
+    if (!window.confirm('재고만 초기화하시겠습니까?')) return;
     setGrades((prev) => prev.map((g) => ({ ...g, designs: g.designs.map((d) => ({ ...d, stock: d.initialStock })) })));
   }
-  function resetFull() {
-    if (!window.confirm('전체 초기화? 재고 + 상품 구성 + 로그 + 설정이 모두 삭제됩니다.')) return;
+  async function resetFull() {
+    if (!window.confirm('이벤트의 모든 데이터를 초기화하시겠습니까?')) return;
     if (!window.confirm('정말로요? 되돌릴 수 없습니다.')) return;
     const fresh = freshGrades();
     setGrades(fresh);
-    setLog([]); setEventName(''); setShareText(''); setCoinMethod('direct');
-    [LOG_KEY, STOCK_KEY, EVENT_KEY, SHARE_TEXT_KEY, COIN_METHOD_KEY, AUTO_COINS_KEY, 'lucky_event_name'].forEach((k) => localStorage.removeItem(k));
+    setLog([]);
+    if (isSupabaseConfigured && currentEventId) {
+      await saveStock(currentEventId, fresh).catch(console.error);
+    }
   }
 
   /* ── CSV export ── */
   function exportCSV() {
     const rows = [['시각','등급','등급명','디자인']];
-    log.forEach((r) => rows.push([r.ts, r.grade, r.gradeName, r.design]));
+    log.forEach((r) => rows.push([new Date(r.created_at).toLocaleString('ko-KR'), r.grade, r.grade_name, r.design]));
     const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g,'""')}"`).join(',')).join('\n');
     const blob = new Blob(['﻿'+csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
-    Object.assign(document.createElement('a'), { href: url, download: `lucky-log-${new Date().toISOString().slice(0,10)}.csv` }).click();
+    Object.assign(document.createElement('a'), { href: url, download: `lucky-log-${currentEventId || 'export'}.csv` }).click();
     URL.revokeObjectURL(url);
   }
 
-  /* ── Coin ── */
-  function saveCoinMethod(m) { setCoinMethod(m); localStorage.setItem(COIN_METHOD_KEY, m); }
-  function saveAutoCoins(n)  { setAutoCoins(n);  localStorage.setItem(AUTO_COINS_KEY, String(n)); }
+  /* ── Coin / Event config 저장 ── */
+  async function saveCoinMethod(m) {
+    setCoinMethod(m); localStorage.setItem(COIN_METHOD_KEY, m);
+    if (isSupabaseConfigured && currentEventId) await updateEvent(currentEventId, { name: currentEvent?.name || '', shareText, coinMethod: m, autoCoins }).catch(console.error);
+  }
+  async function saveAutoCoins(n) {
+    setAutoCoins(n); localStorage.setItem(AUTO_COINS_KEY, String(n));
+    if (isSupabaseConfigured && currentEventId) await updateEvent(currentEventId, { name: currentEvent?.name || '', shareText, coinMethod, autoCoins: n }).catch(console.error);
+  }
+  async function saveEventSettings() {
+    localStorage.setItem(SHARE_TEXT_KEY, shareText);
+    if (isSupabaseConfigured && currentEventId) {
+      await updateEvent(currentEventId, { name: currentEvent?.name || '', shareText, coinMethod, autoCoins }).catch(console.error);
+    }
+    alert('저장되었습니다.');
+  }
 
   const TABS = [
     { id: 'products', label: '🎁 상품 구성' },
@@ -526,6 +619,69 @@ export default function AdminPage() {
           <button onClick={() => { sessionStorage.removeItem(SESSION_KEY); setAuthed(false); }} style={{ padding: '8px 16px', borderRadius: 10, background: 'rgba(255,255,255,.15)', color: '#fff', border: 'none', cursor: 'pointer', fontFamily: F.bold, fontWeight: 600, fontSize: 14 }}>로그아웃</button>
         </div>
       </div>
+
+      {/* ── 이벤트 선택 배너 ── */}
+      {isSupabaseConfigured && (
+        <div style={{
+          background: '#fff', borderBottom: '1px solid #E5DFF7',
+          padding: '12px 28px', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap',
+        }}>
+          <span style={{ fontFamily: F.bold, fontWeight: 600, fontSize: 14, color: '#6B5BA8', whiteSpace: 'nowrap' }}>🗂 이벤트</span>
+          <select
+            value={currentEventId}
+            onChange={(e) => setCurrentEventId(e.target.value)}
+            style={{
+              padding: '6px 12px', borderRadius: 8, border: '1.5px solid #C4B5F4',
+              fontFamily: F.sans, fontSize: 14, background: '#FAF8FF', color: '#2C1E5C',
+              cursor: 'pointer', flex: 1, minWidth: 160, maxWidth: 320,
+            }}
+          >
+            {events.length === 0 && <option value="">— 이벤트 없음 —</option>}
+            {events.map((e) => (
+              <option key={e.id} value={e.id}>{e.name}</option>
+            ))}
+          </select>
+          {currentEventId && (
+            <button
+              onClick={() => handleDeleteEvent(currentEventId)}
+              style={{ padding: '5px 12px', borderRadius: 8, border: '1.5px solid #fca5a5', background: '#fff5f5', color: '#dc2626', fontFamily: F.sans, fontSize: 13, cursor: 'pointer' }}
+            >🗑 삭제</button>
+          )}
+          <button
+            onClick={() => setShowNewEvent(true)}
+            style={{ padding: '6px 16px', borderRadius: 8, border: 'none', background: 'var(--deep)', color: '#fff', fontFamily: F.bold, fontWeight: 600, fontSize: 14, cursor: 'pointer', whiteSpace: 'nowrap' }}
+          >+ 새 이벤트</button>
+          {evLoading && <span style={{ fontSize: 13, color: '#9CA3AF', marginLeft: 4 }}>⏳ 로딩 중…</span>}
+        </div>
+      )}
+
+      {/* 새 이벤트 모달 */}
+      {showNewEvent && (
+        <div style={{
+          position: 'fixed', inset: 0, zIndex: 200,
+          background: 'rgba(0,0,0,.45)', display: 'flex', alignItems: 'center', justifyContent: 'center',
+        }}>
+          <div style={{ background: '#fff', borderRadius: 18, padding: '32px 36px', width: 360, boxShadow: '0 16px 48px rgba(44,30,92,.35)' }}>
+            <div style={{ fontFamily: F.bold, fontWeight: 700, fontSize: 18, color: '#2C1E5C', marginBottom: 16 }}>✨ 새 이벤트 만들기</div>
+            <input
+              autoFocus
+              placeholder="이벤트 이름 (예: 강아지 생일 카페 25.06)"
+              value={newEventName}
+              onChange={(e) => setNewEventName(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && handleCreateEvent()}
+              style={{
+                width: '100%', boxSizing: 'border-box',
+                padding: '10px 14px', borderRadius: 10, border: '1.5px solid #C4B5F4',
+                fontFamily: F.sans, fontSize: 15, outline: 'none',
+              }}
+            />
+            <div style={{ display: 'flex', gap: 10, marginTop: 20, justifyContent: 'flex-end' }}>
+              <button onClick={() => { setShowNewEvent(false); setNewEventName(''); }} style={{ padding: '8px 20px', borderRadius: 10, border: '1.5px solid #C4B5F4', background: '#fff', cursor: 'pointer', fontFamily: F.sans, fontSize: 14 }}>취소</button>
+              <button onClick={handleCreateEvent} disabled={!newEventName.trim() || evLoading} style={{ padding: '8px 24px', borderRadius: 10, border: 'none', background: 'var(--deep)', color: '#fff', fontFamily: F.bold, fontWeight: 600, fontSize: 14, cursor: 'pointer', opacity: newEventName.trim() ? 1 : .5 }}>만들기</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Save toast */}
       <div id="save-toast" style={{
@@ -687,11 +843,13 @@ export default function AdminPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {[...log].reverse().map((r, i) => (
+                    {log.map((r, i) => (
                       <tr key={i} style={{ borderBottom: '1px solid #F4EFFD' }}>
-                        <td style={{ padding: '7px 12px', color: '#7c6fae' }}>{r.ts}</td>
+                        <td style={{ padding: '7px 12px', color: '#7c6fae' }}>
+                          {r.created_at ? new Date(r.created_at).toLocaleString('ko-KR') : r.ts || '—'}
+                        </td>
                         <td style={{ padding: '7px 12px', fontFamily: F.bold, fontWeight: 600, color: '#2C1E5C' }}>{r.grade}등</td>
-                        <td style={{ padding: '7px 12px' }}>{r.gradeName}</td>
+                        <td style={{ padding: '7px 12px' }}>{r.grade_name || r.gradeName}</td>
                         <td style={{ padding: '7px 12px', color: '#7c6fae' }}>{r.design}</td>
                       </tr>
                     ))}
