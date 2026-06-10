@@ -6,6 +6,9 @@ const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
 export const supabase = createClient(supabaseUrl, supabaseAnonKey);
 export const isSupabaseConfigured = !!(supabaseUrl && supabaseAnonKey);
 
+// Supabase 미설정(데모) 시에만 쓰는 로컬 폴백 PIN. 운영(설정됨)에서는 서버 검증만 사용.
+const DEMO_PIN = '0607';
+
 /* ─────────────────────────────────────────
    이벤트 ID 생성
 ───────────────────────────────────────── */
@@ -14,7 +17,17 @@ export function generateEventId() {
 }
 
 /* ─────────────────────────────────────────
-   Events CRUD
+   관리자 PIN 검증 (서버측). 미설정 시 데모 PIN 대조.
+───────────────────────────────────────── */
+export async function verifyAdminPin(pin) {
+  if (!isSupabaseConfigured) return pin === DEMO_PIN;
+  const { data, error } = await supabase.rpc('verify_admin_pin', { p_pin: pin });
+  if (error) throw error;
+  return !!data;
+}
+
+/* ─────────────────────────────────────────
+   Events (읽기는 직접 SELECT, 쓰기는 PIN 검증 RPC)
 ───────────────────────────────────────── */
 export async function listEvents() {
   const { data, error } = await supabase
@@ -25,26 +38,24 @@ export async function listEvents() {
   return data ?? [];
 }
 
-export async function createEvent({ id, name, shareText = '', coinMethod = 'direct', autoCoins = 1 }) {
-  const { data, error } = await supabase
-    .from('events')
-    .insert({ id, name, share_text: shareText, coin_method: coinMethod, auto_coins: autoCoins })
-    .select()
-    .single();
-  if (error) throw error;
-  return data;
-}
-
-export async function updateEvent(id, { name, shareText, coinMethod, autoCoins }) {
-  const { error } = await supabase
-    .from('events')
-    .update({ name, share_text: shareText, coin_method: coinMethod, auto_coins: autoCoins })
-    .eq('id', id);
+export async function createEvent({ id, name, shareText = '', coinMethod = 'direct', autoCoins = 1 }, pin) {
+  const { error } = await supabase.rpc('admin_upsert_event', {
+    p_pin: pin, p_id: id, p_name: name,
+    p_share_text: shareText, p_coin_method: coinMethod, p_auto_coins: autoCoins,
+  });
   if (error) throw error;
 }
 
-export async function deleteEvent(id) {
-  const { error } = await supabase.from('events').delete().eq('id', id);
+export async function updateEvent(id, { name, shareText, coinMethod, autoCoins }, pin) {
+  const { error } = await supabase.rpc('admin_upsert_event', {
+    p_pin: pin, p_id: id, p_name: name ?? '',
+    p_share_text: shareText ?? '', p_coin_method: coinMethod ?? 'direct', p_auto_coins: autoCoins ?? 1,
+  });
+  if (error) throw error;
+}
+
+export async function deleteEvent(id, pin) {
+  const { error } = await supabase.rpc('admin_delete_event', { p_pin: pin, p_id: id });
   if (error) throw error;
 }
 
@@ -115,27 +126,22 @@ export async function loadStock(eventId) {
   return rowsToGrades(data ?? []);
 }
 
-export async function saveStock(eventId, grades) {
+// 재고 저장: 서버 RPC 가 PIN 검증 + delete/insert 를 원자적으로 처리
+export async function saveStock(eventId, grades, pin) {
   const rows = gradesToRows(eventId, grades);
-  const { error: delErr } = await supabase.from('stock').delete().eq('event_id', eventId);
-  if (delErr) throw delErr;
-  if (rows.length === 0) return;
-  const { error } = await supabase.from('stock').insert(rows);
+  const { error } = await supabase.rpc('admin_save_stock', {
+    p_pin: pin, p_event_id: eventId, p_rows: rows,
+  });
   if (error) throw error;
 }
 
 /* ─────────────────────────────────────────
-   Draw Log
+   Draw (서버측 추첨: 가중치·재고차감·로그 일괄 처리)
 ───────────────────────────────────────── */
-export async function logDraw(eventId, results) {
-  const rows = results.map((r) => ({
-    event_id:   eventId,
-    grade:      r.grade,
-    grade_name: r.gradeName,
-    design:     r.designs.map((d) => d.label).join(', '),
-  }));
-  const { error } = await supabase.from('draw_log').insert(rows);
+export async function drawGacha(eventId, n) {
+  const { data, error } = await supabase.rpc('draw_gacha', { p_event_id: eventId, p_n: n });
   if (error) throw error;
+  return data ?? [];
 }
 
 export async function fetchDrawLog(eventId) {

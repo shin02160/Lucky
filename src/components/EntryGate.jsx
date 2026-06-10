@@ -2,30 +2,29 @@ import { useState } from 'react';
 import confetti from 'canvas-confetti';
 import { BgDeco, Logo, LockGlyph, Keypad, PinDots } from './atoms';
 import { Sound } from '../lib/sound';
-
-const DEMO_PIN = '0607';
+import { verifyAdminPin } from '../lib/supabase';
 
 export function EntryGate({ onUnlock, muted }) {
   const [entry, setEntry] = useState('');
   const [error, setError] = useState(false);
 
-  function pushKey(k) {
+  async function pushKey(k) {
     if (error) return;
-    setEntry((e) => {
-      const next = (e + k).slice(0, 4);
-      if (next.length === 4) {
-        if (next === DEMO_PIN) {
-          Sound.pop(muted);
-          confetti({ particleCount: 50, spread: 65, startVelocity: 30, origin: { y: 0.55 }, colors: ['#B79BEE', '#8FB8F2', '#F6C9E6', '#BEE6D8', '#FBE7B2'] });
-          setTimeout(onUnlock, 220);
-        } else {
-          Sound.blip(muted);
-          setError(true);
-          setTimeout(() => { setError(false); setEntry(''); }, 600);
-        }
+    const next = (entry + k).slice(0, 4);
+    setEntry(next);
+    if (next.length === 4) {
+      let ok = false;
+      try { ok = await verifyAdminPin(next); } catch { ok = false; }
+      if (ok) {
+        Sound.pop(muted);
+        confetti({ particleCount: 50, spread: 65, startVelocity: 30, origin: { y: 0.55 }, colors: ['#B79BEE', '#8FB8F2', '#F6C9E6', '#BEE6D8', '#FBE7B2'] });
+        setTimeout(onUnlock, 220);
+      } else {
+        Sound.blip(muted);
+        setError(true);
+        setTimeout(() => { setError(false); setEntry(''); }, 600);
       }
-      return next;
-    });
+    }
   }
   function del() { if (!error) setEntry((e) => e.slice(0, -1)); }
 

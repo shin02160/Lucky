@@ -4,8 +4,8 @@ import {
   isSupabaseConfigured,
   listEvents, createEvent, updateEvent, deleteEvent,
   loadStock, saveStock,
-  logDraw, fetchDrawLog,
-  generateEventId,
+  fetchDrawLog,
+  generateEventId, verifyAdminPin,
 } from '../lib/supabase';
 
 /* Admin-specific readable font stack — Noto Sans KR for all weights */
@@ -18,7 +18,6 @@ const F = {
 };
 
 /* ─── Constants ─────────────────────────────────────────────────── */
-const ADMIN_PIN    = '0607';
 const SESSION_KEY  = 'lucky_admin_session';
 const SESSION_TTL  = 6 * 60 * 60 * 1000;
 const LOG_KEY      = 'lucky_draw_log';
@@ -42,16 +41,18 @@ const TINT_OPTIONS = [
 
 function uid() { return Math.random().toString(36).slice(2, 9); }
 
+// 인증된 PIN 을 세션에 보관(탭 한정, 6h) → 어드민 쓰기 RPC 호출 시 사용
 function loadSession() {
   try {
     const raw = sessionStorage.getItem(SESSION_KEY);
-    if (!raw) return false;
-    const { ts } = JSON.parse(raw);
-    return Date.now() - ts < SESSION_TTL;
-  } catch { return false; }
+    if (!raw) return '';
+    const { ts, pin } = JSON.parse(raw);
+    if (Date.now() - ts >= SESSION_TTL) return '';
+    return pin || '';
+  } catch { return ''; }
 }
-function saveSession() {
-  try { sessionStorage.setItem(SESSION_KEY, JSON.stringify({ ts: Date.now() })); } catch {}
+function saveSession(pin) {
+  try { sessionStorage.setItem(SESSION_KEY, JSON.stringify({ ts: Date.now(), pin })); } catch {}
 }
 
 /* ─── Tiny UI atoms ──────────────────────────────────────────────── */
@@ -132,13 +133,15 @@ function PinScreen({ onUnlock }) {
   const [locked, setLocked] = useState(false);
   const lockRef = useRef(null);
 
-  function press(k) {
+  async function press(k) {
     if (locked) return;
     if (k === '←') { setPin((p) => p.slice(0, -1)); return; }
     const next = pin + k;
     setPin(next);
     if (next.length === 4) {
-      if (next === ADMIN_PIN) { saveSession(); onUnlock(); }
+      let ok = false;
+      try { ok = await verifyAdminPin(next); } catch { ok = false; }
+      if (ok) { saveSession(next); onUnlock(next); }
       else {
         const f = fails + 1; setFails(f); setPin('');
         if (f >= 5) {
@@ -359,7 +362,7 @@ function GradeEditor({ grade, gradeIndex, onChange, onDelete, onMoveUp, onMoveDo
   );
 }
 
-const lbl = { fontFamily: F.sans, fontWeight: 400, fontSize: 12, color: '#7c6fae', fontWeight: 600, letterSpacing: '.3px' };
+const lbl = { fontFamily: F.sans, fontSize: 12, color: '#7c6fae', fontWeight: 600, letterSpacing: '.3px' };
 
 /* 전체 수량 일괄 설정 버튼 */
 function QuickSetAll({ onSet, color }) {
@@ -407,7 +410,8 @@ export default function AdminPage() {
     };
   }, []);
 
-  const [authed, setAuthed]         = useState(() => loadSession());
+  const [adminPin, setAdminPin]     = useState(() => loadSession());
+  const authed = !!adminPin;
   const [tab, setTab]               = useState('products');
 
   // ── 이벤트 관련 state ──
@@ -439,7 +443,14 @@ export default function AdminPage() {
     loadEventData(currentEventId);
   }, [currentEventId]);
 
-  useEffect(() => { setUnsaved(true); }, [grades]);
+  // grades 변경 시 unsaved 표시 — 단, 초기 마운트/데이터 로드로 인한 변경은 제외
+  const firstGradesRun = useRef(true);
+  const suppressUnsaved = useRef(false);
+  useEffect(() => {
+    if (firstGradesRun.current) { firstGradesRun.current = false; return; }
+    if (suppressUnsaved.current) { suppressUnsaved.current = false; return; }
+    setUnsaved(true);
+  }, [grades]);
 
   async function loadEventData(eventId) {
     setEvLoading(true);
@@ -449,6 +460,7 @@ export default function AdminPage() {
         fetchDrawLog(eventId),
         listEvents(),
       ]);
+      suppressUnsaved.current = true;
       setGrades(stockGrades.length > 0 ? stockGrades : freshGrades());
       setLog(logs);
       setEvents(evList);
@@ -472,9 +484,9 @@ export default function AdminPage() {
     setEvLoading(true);
     try {
       const id = generateEventId();
-      await createEvent({ id, name: newEventName.trim() });
+      await createEvent({ id, name: newEventName.trim() }, adminPin);
       const fresh = freshGrades();
-      await saveStock(id, fresh);
+      await saveStock(id, fresh, adminPin);
       setNewEventName(''); setShowNewEvent(false);
       setCurrentEventId(id);
     } catch (e) { alert('이벤트 생성 실패: ' + e.message); }
@@ -484,7 +496,7 @@ export default function AdminPage() {
   async function handleDeleteEvent(id) {
     if (!window.confirm('이 이벤트의 모든 데이터(재고·로그)가 삭제됩니다. 계속할까요?')) return;
     try {
-      await deleteEvent(id);
+      await deleteEvent(id, adminPin);
       const newList = events.filter(e => e.id !== id);
       setEvents(newList);
       if (currentEventId === id) {
@@ -495,7 +507,7 @@ export default function AdminPage() {
     } catch (e) { alert('삭제 실패: ' + e.message); }
   }
 
-  if (!authed) return <PinScreen onUnlock={() => setAuthed(true)} />;
+  if (!authed) return <PinScreen onUnlock={(pin) => setAdminPin(pin)} />;
 
   const remaining = grades.reduce((s, g) => s + g.designs.reduce((a, d) => a + d.stock, 0), 0);
   const initTotal = grades.reduce((s, g) => s + g.designs.reduce((a, d) => a + d.initialStock, 0), 0);
@@ -503,7 +515,7 @@ export default function AdminPage() {
   /* ── Save ── */
   async function saveProducts() {
     if (isSupabaseConfigured && currentEventId) {
-      try { await saveStock(currentEventId, grades); } catch (e) { alert('저장 실패: ' + e.message); return; }
+      try { await saveStock(currentEventId, grades, adminPin); } catch (e) { alert('저장 실패: ' + e.message); return; }
     }
     try { localStorage.setItem(STOCK_KEY, JSON.stringify(grades)); } catch {}
     setUnsaved(false);
@@ -545,7 +557,7 @@ export default function AdminPage() {
     setGrades(fresh);
     setLog([]);
     if (isSupabaseConfigured && currentEventId) {
-      await saveStock(currentEventId, fresh).catch(console.error);
+      await saveStock(currentEventId, fresh, adminPin).catch(console.error);
     }
   }
 
@@ -563,16 +575,16 @@ export default function AdminPage() {
   /* ── Coin / Event config 저장 ── */
   async function saveCoinMethod(m) {
     setCoinMethod(m); localStorage.setItem(COIN_METHOD_KEY, m);
-    if (isSupabaseConfigured && currentEventId) await updateEvent(currentEventId, { name: currentEvent?.name || '', shareText, coinMethod: m, autoCoins }).catch(console.error);
+    if (isSupabaseConfigured && currentEventId) await updateEvent(currentEventId, { name: currentEvent?.name || '', shareText, coinMethod: m, autoCoins }, adminPin).catch(console.error);
   }
   async function saveAutoCoins(n) {
     setAutoCoins(n); localStorage.setItem(AUTO_COINS_KEY, String(n));
-    if (isSupabaseConfigured && currentEventId) await updateEvent(currentEventId, { name: currentEvent?.name || '', shareText, coinMethod, autoCoins: n }).catch(console.error);
+    if (isSupabaseConfigured && currentEventId) await updateEvent(currentEventId, { name: currentEvent?.name || '', shareText, coinMethod, autoCoins: n }, adminPin).catch(console.error);
   }
   async function saveEventSettings() {
     localStorage.setItem(SHARE_TEXT_KEY, shareText);
     if (isSupabaseConfigured && currentEventId) {
-      await updateEvent(currentEventId, { name: currentEvent?.name || '', shareText, coinMethod, autoCoins }).catch(console.error);
+      await updateEvent(currentEventId, { name: currentEvent?.name || '', shareText, coinMethod, autoCoins }, adminPin).catch(console.error);
     }
     alert('저장되었습니다.');
   }
@@ -616,7 +628,7 @@ export default function AdminPage() {
             }}>💾 저장</button>
           )}
           <a href="/" style={{ padding: '8px 16px', borderRadius: 10, background: 'rgba(255,255,255,.15)', color: '#fff', textDecoration: 'none', fontFamily: F.bold, fontWeight: 600, fontSize: 14 }}>← 키오스크</a>
-          <button onClick={() => { sessionStorage.removeItem(SESSION_KEY); setAuthed(false); }} style={{ padding: '8px 16px', borderRadius: 10, background: 'rgba(255,255,255,.15)', color: '#fff', border: 'none', cursor: 'pointer', fontFamily: F.bold, fontWeight: 600, fontSize: 14 }}>로그아웃</button>
+          <button onClick={() => { sessionStorage.removeItem(SESSION_KEY); setAdminPin(''); }} style={{ padding: '8px 16px', borderRadius: 10, background: 'rgba(255,255,255,.15)', color: '#fff', border: 'none', cursor: 'pointer', fontFamily: F.bold, fontWeight: 600, fontSize: 14 }}>로그아웃</button>
         </div>
       </div>
 

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import confetti from 'canvas-confetti';
 import { CoinIcon, Keypad, PinDots, Star, LockGlyph } from './atoms';
 import { Sound } from '../lib/sound';
+import { verifyAdminPin } from '../lib/supabase';
 
 function MenuTile({ icon, title, desc, onClick }) {
   return (
@@ -22,9 +23,6 @@ function MenuTile({ icon, title, desc, onClick }) {
   );
 }
 
-// PIN is "0607" by default (demo). In production this will be server-verified.
-const DEMO_PIN = '0607';
-
 export function AdminModal({ currentCoins, eventName = '', onAdd, onSetEvent, onClose, muted }) {
   const [step, setStep] = useState('pin');
   const [entry, setEntry] = useState('');
@@ -32,22 +30,22 @@ export function AdminModal({ currentCoins, eventName = '', onAdd, onSetEvent, on
   const [amount, setAmount] = useState(5);
   const [name, setName] = useState(eventName || '');
 
-  function pushKey(k) {
+  async function pushKey(k) {
     if (error) return;
-    setEntry((e) => {
-      const next = (e + k).slice(0, 4);
-      if (next.length === 4) {
-        if (next === DEMO_PIN) {
-          Sound.pop(muted);
-          setTimeout(() => setStep('menu'), 180);
-        } else {
-          Sound.blip(muted);
-          setError(true);
-          setTimeout(() => { setError(false); setEntry(''); }, 600);
-        }
+    const next = (entry + k).slice(0, 4);
+    setEntry(next);
+    if (next.length === 4) {
+      let ok = false;
+      try { ok = await verifyAdminPin(next); } catch { ok = false; }
+      if (ok) {
+        Sound.pop(muted);
+        setTimeout(() => setStep('menu'), 180);
+      } else {
+        Sound.blip(muted);
+        setError(true);
+        setTimeout(() => { setError(false); setEntry(''); }, 600);
       }
-      return next;
-    });
+    }
   }
   function del() { if (!error) setEntry((e) => e.slice(0, -1)); }
 

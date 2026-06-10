@@ -1,6 +1,5 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import html2canvas from 'html2canvas';
 import { BgDeco, Logo } from '../components/atoms';
 import { Cabinet, ControlDeck, ActionButtons } from '../components/Machine';
 import { TopBar, OrientToggle } from '../components/TopBar';
@@ -9,7 +8,7 @@ import { AdminModal } from '../components/AdminModal';
 import { ResultPopup } from '../components/ResultPopup';
 import { freshGrades, drawMany, totalStock, INITIAL_TOTAL, CAP_PALETTES } from '../lib/products';
 import { Sound } from '../lib/sound';
-import { isSupabaseConfigured, loadStock, logDraw } from '../lib/supabase';
+import { isSupabaseConfigured, loadStock, drawGacha } from '../lib/supabase';
 
 function SoldOut({ onReset }) {
   return (
@@ -112,17 +111,48 @@ export default function GachaPage() {
     try { v ? localStorage.setItem('lucky_event_name', v) : localStorage.removeItem('lucky_event_name'); } catch {}
   }
 
-  function doDraw(n) {
+  async function doDraw(n) {
     if (phase !== 'idle' || results) return;
     if (coins < n || remaining <= 0) return;
     setCoins((c) => c - n);
     setSpinning(true);
     setPhase('shaking');
     Sound.tick(muted);
-
-    const next = grades.map((g) => ({ ...g, designs: g.designs.map((d) => ({ ...d })) }));
-    const drawn = drawMany(next, n);
     setDrawCount(n);
+
+    const evId = eventIdRef.current;
+    const useServer = isSupabaseConfigured && evId;
+    let drawn;
+    const next = grades.map((g) => ({ ...g, designs: g.designs.map((d) => ({ ...d })) }));
+    try {
+      if (useServer) {
+        // 서버 권위 추첨 (가중치·재고차감·로그를 서버가 원자적으로 처리)
+        drawn = await drawGacha(evId, n);
+        // 로컬 재고 표시 동기화: 반환된 디자인 id 기준 차감
+        drawn.forEach((r) => r.designs.forEach((rd) => {
+          for (const g of next) {
+            const d = g.designs.find((x) => x.id === rd.id);
+            if (d && d.stock > 0) { d.stock -= 1; break; }
+          }
+        }));
+      } else {
+        // 데모/오프라인: 로컬 추첨
+        drawn = drawMany(next, n);
+      }
+    } catch (e) {
+      console.error('Draw failed:', e);
+      setCoins((c) => c + n);   // 실패 시 코인 환불
+      setSpinning(false);
+      setPhase('idle');
+      return;
+    }
+
+    if (!drawn || drawn.length === 0) {  // 품절 등으로 결과 없음
+      setCoins((c) => c + n);
+      setSpinning(false);
+      setPhase('idle');
+      return;
+    }
 
     wait(() => setSpinning(false), 700);
     wait(() => {
@@ -135,10 +165,8 @@ export default function GachaPage() {
       setGrades(next);
       setResults(drawn);
       setPhase('result');
-      // append to draw log (Supabase + localStorage fallback)
-      if (isSupabaseConfigured && eventIdRef.current) {
-        logDraw(eventIdRef.current, drawn).catch(console.error);
-      } else {
+      // 서버 경로는 서버가 로그 기록. 데모/오프라인만 localStorage 로그.
+      if (!useServer) {
         try {
           const LOG_KEY = 'lucky_draw_log';
           const existing = JSON.parse(localStorage.getItem(LOG_KEY) || '[]');
@@ -173,6 +201,7 @@ export default function GachaPage() {
 
   async function handleShare(cardArea) {
     try {
+      const { default: html2canvas } = await import('html2canvas');
       const canvas = await html2canvas(cardArea, { backgroundColor: null, scale: 2 });
       const blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
       const file = new File([blob], '결과저장.png', { type: 'image/png' });
